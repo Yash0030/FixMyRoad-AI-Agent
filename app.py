@@ -190,23 +190,28 @@ def your_complaint_status():
 @app.route('/predict-bridge', methods=['GET', 'POST'])
 def predict_bridge():
     prediction = None
+    error = None
     if request.method == 'POST':
-        model1, scaler, le_material, le_maintenance, le_environment, le_cracks = get_bridge_artifacts()
-        age = int(request.form['age'])
-        material = le_material.transform([request.form['material']])[0]
-        span = float(request.form['span_length'])
-        traffic = int(request.form['traffic_load'])
-        maintenance = le_maintenance.transform([request.form['maintenance_level']])[0]
-        environment = le_environment.transform([request.form['environmental_conditions']])[0]
-        cracks = le_cracks.transform([request.form['cracks_detected']])[0]
-        corrosion = int(request.form['corrosion_level'])
+        try:
+            model1, scaler, le_material, le_maintenance, le_environment, le_cracks = get_bridge_artifacts()
+            age = int(request.form['age'])
+            material = le_material.transform([request.form['material']])[0]
+            span = float(request.form['span_length'])
+            traffic = int(request.form['traffic_load'])
+            maintenance = le_maintenance.transform([request.form['maintenance_level']])[0]
+            environment = le_environment.transform([request.form['environmental_conditions']])[0]
+            cracks = le_cracks.transform([request.form['cracks_detected']])[0]
+            corrosion = int(request.form['corrosion_level'])
 
-        features = np.array([[age, material, span, traffic, maintenance, environment, cracks, corrosion]])
-        scaled = scaler.transform(features)
-        predicted = model1.predict(scaled)[0]
-        prediction = f"{predicted:.2f} years"
+            features = np.array([[age, material, span, traffic, maintenance, environment, cracks, corrosion]])
+            scaled = scaler.transform(features)
+            predicted = model1.predict(scaled)[0]
+            prediction = f"{predicted:.2f} years"
+        except (KeyError, ValueError) as exc:
+            error = f"Invalid bridge parameters: {exc}"
+            return render_template("predict_bridge.html", prediction=None, error=error), 400
 
-    return render_template("predict_bridge.html", prediction=prediction)
+    return render_template("predict_bridge.html", prediction=prediction, error=error)
 
 @app.route('/upvote/<complaint_id>', methods=['POST'])
 @login_required
@@ -348,6 +353,15 @@ def submit_complaint():
     pothole_count = 0
     normalized_area = 0
 
+    try:
+        lat_val = float(latitude)
+        lng_val = float(longitude)
+    except (TypeError, ValueError):
+        return render_template(
+            'file_complaint.html',
+            error="Please provide valid numeric latitude and longitude coordinates.",
+        ), 400
+
     # Check for nearby existing complaints
     threshold_distance = 5
     existing_complaints = list(complaints_collection.find())
@@ -355,13 +369,14 @@ def submit_complaint():
         if 'latitude' in complaint and 'longitude' in complaint:
             existing_lat = complaint['latitude']
             existing_lng = complaint['longitude']
-            distance = calculate_distance(float(latitude), float(longitude), float(existing_lat), float(existing_lng))
+            distance = calculate_distance(lat_val, lng_val, float(existing_lat), float(existing_lng))
             if distance <= threshold_distance:
                 return render_template('file_complaint.html',
                     error="A similar complaint already exists within 5 meters of this location. Please check the community section to upvote it for faster action.",
                     redirect_to_community=True)
 
     if image and image.filename != '' and allowed_file(image.filename):
+        filepath = None
         try:
             with tempfile.NamedTemporaryFile(delete=False, suffix=image.filename) as temp_img:
                 image.save(temp_img.name)
@@ -433,6 +448,12 @@ def submit_complaint():
             print(f"Error processing image: {e}")
             return render_template('file_complaint.html',
                 error="Error processing uploaded image. Please try again with a different photo.")
+        finally:
+            if filepath and os.path.exists(filepath):
+                try:
+                    os.unlink(filepath)
+                except OSError:
+                    pass
     else:
         print("No valid image uploaded or image format not allowed")
         return render_template('file_complaint.html',
@@ -638,6 +659,9 @@ def logout():
 
 @app.route('/trigger_ai_agent', methods=['POST'])
 def trigger_ai_agent():
+    if not session.get('is_admin', False):
+        return redirect(url_for('login'))
+
     template = """Dear Sir/Madam,
 
 A new pothole complaint has been registered in our system.
