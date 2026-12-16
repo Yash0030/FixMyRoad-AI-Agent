@@ -1,0 +1,11 @@
+.git
+.github
+.gitignore
+.env
+__pycache__
+*.pyc
+.pytest_cache
+.venv
+venv
+tests
+assets/.DS_Store
