@@ -1,78 +1,103 @@
-# --------------------- Required Libraries/ Dependencies --------------------------------
-
-import uuid 
-from flask import Flask, render_template, request, redirect, url_for, session, jsonify
-from pymongo import MongoClient
-from flask_bcrypt import Bcrypt
-import os
-from werkzeug.utils import secure_filename
-import random
-from bson.objectid import ObjectId
-import uuid
-import json
-import cv2
-import supervision as sv
-from roboflow import Roboflow
-import numpy as np
 from datetime import datetime
-from flask import flash
-from math import radians, sin, cos, sqrt, atan2
-import joblib
-from sklearn.preprocessing import StandardScaler
-from sklearn.ensemble import RandomForestClassifier
+from functools import wraps
+from math import atan2, cos, radians, sin, sqrt
+import os
+import tempfile
+
+from apscheduler.schedulers.background import BackgroundScheduler
+from bson.objectid import ObjectId
 import cloudinary
 import cloudinary.uploader
-import tempfile
-from ai_agents_langgraph import agent_executor
-from apscheduler.schedulers.background import BackgroundScheduler
+import cv2
 from dotenv import load_dotenv
+from flask import Flask, flash, jsonify, redirect, render_template, request, session, url_for
+from flask_bcrypt import Bcrypt
+import joblib
+import numpy as np
+from pymongo import MongoClient
+from roboflow import Roboflow
+import supervision as sv
+
+from ai_agents_langgraph import get_agent_executor
 
 load_dotenv()
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-
-
-# --------------------- global Varibales & Initialization of App --------------------------------
+# --------------------- Global Variables & Lazy Resource Loaders --------------------------------
 
 app = Flask(__name__)
-app.secret_key = 'your_secret_key'
+app.secret_key = os.getenv("FLASK_SECRET_KEY", "dev-secret-key-change-me")
 bcrypt = Bcrypt(app)
 
-# Cloudinary config
-cloudinary.config(
-    cloud_name='dw1eccnl7',
-    api_key='',
-    api_secret=''
-)
+app.config["ALLOWED_EXTENSIONS"] = {"jpg", "jpeg", "png", "gif", "webp", "avif"}
+
+_mongo_client = None
+_roboflow_model = None
+_bridge_artifacts = None
+_cloudinary_configured = False
 
 
+def configure_cloudinary():
+    """Configure Cloudinary lazily from environment variables."""
+    global _cloudinary_configured
+    if _cloudinary_configured:
+        return
+    cloud_name = os.getenv("CLOUDINARY_CLOUD_NAME", "")
+    api_key = os.getenv("CLOUDINARY_API_KEY", "")
+    api_secret = os.getenv("CLOUDINARY_API_SECRET", "")
+    if not all([cloud_name, api_key, api_secret]):
+        raise RuntimeError("Cloudinary credentials are not configured in environment variables.")
+    cloudinary.config(cloud_name=cloud_name, api_key=api_key, api_secret=api_secret)
+    _cloudinary_configured = True
 
-app.config['ALLOWED_EXTENSIONS'] = {'jpg', 'jpeg', 'png', 'gif', 'webp', 'avif'}
 
-complaints=[]
+def get_pothole_model():
+    """Lazily initialize the Roboflow pothole detection model."""
+    global _roboflow_model
+    if _roboflow_model is None:
+        api_key = os.getenv("ROBOFLOW_API_KEY", "")
+        if not api_key:
+            raise RuntimeError("ROBOFLOW_API_KEY environment variable is not configured.")
+        rf = Roboflow(api_key=api_key)
+        project_slug = os.getenv("ROBOFLOW_PROJECT", "pothole-detection-i00zy")
+        version = int(os.getenv("ROBOFLOW_VERSION", "2"))
+        project = rf.workspace().project(project_slug)
+        _roboflow_model = project.version(version).model
+    return _roboflow_model
 
-# --------------------- Roboflow Model Import --------------------------------
 
-rf = Roboflow(api_key="")
-project = rf.workspace().project("pothole-detection-i00zy")
-model = project.version(2).model
+def get_collections():
+    """Lazily initialize MongoDB client and return users, complaints, and resolved collections."""
+    global _mongo_client
+    if _mongo_client is None:
+        mongodb_uri = os.getenv("MONGODB_URI", "mongodb://localhost:27017")
+        if not mongodb_uri:
+            raise RuntimeError("MONGODB_URI environment variable is not configured.")
+        _mongo_client = MongoClient(mongodb_uri)
 
-# --------------------- MongoDB Connections --------------------------------
+    db = _mongo_client[os.getenv("DB_NAME", "pothole_app")]
+    return (
+        db["users"],
+        db[os.getenv("COMPLAINT_COLLECTION", "complaints")],
+        db[os.getenv("RESOLVED_COLLECTION", "resolved_complaints")],
+    )
 
-client = MongoClient('')
-db = client['pothole_app']
-users_collection = db['users']
-resolved_complaints_collection = db['resolved_complaints']
-complaints_collection = db['complaints']
 
-# --------------------- brigde imports --------------------------------
-
-model1 = joblib.load('models/bridge_life_model.pkl') 
-scaler = joblib.load('models/scaler.pkl')
-le_material = joblib.load('models/material_encoder.pkl')
-le_maintenance = joblib.load('models/maintenance_level_encoder.pkl')
-le_environment = joblib.load('models/environmental_conditions_encoder.pkl')
-le_cracks = joblib.load('models/cracks_detected_encoder.pkl')
+def get_bridge_artifacts():
+    """Lazily load serialized bridge lifespan prediction model and encoders."""
+    global _bridge_artifacts
+    if _bridge_artifacts is None:
+        models_dir = os.path.join(BASE_DIR, "models")
+        _bridge_artifacts = (
+            joblib.load(os.path.join(models_dir, "bridge_life_model.pkl")),
+            joblib.load(os.path.join(models_dir, "scaler.pkl")),
+            joblib.load(os.path.join(models_dir, "material_encoder.pkl")),
+            joblib.load(os.path.join(models_dir, "maintenance_level_encoder.pkl")),
+            joblib.load(os.path.join(models_dir, "environmental_conditions_encoder.pkl")),
+            joblib.load(os.path.join(models_dir, "cracks_detected_encoder.pkl")),
+        )
+    return _bridge_artifacts
 
 
 # --------------------- functions --------------------------------
@@ -117,6 +142,7 @@ def file_complaint():
 @app.route('/view_complaints')
 @login_required
 def view_complaints():
+    _, complaints_collection, _ = get_collections()
     all_complaints = list(complaints_collection.find({}))
     current_user = session['user']
     
@@ -135,6 +161,7 @@ def view_complaints():
 @app.route('/your_complaint_status')
 @login_required
 def your_complaint_status():
+    users_collection, complaints_collection, resolved_complaints_collection = get_collections()
     user_email = session.get('user')
     user = users_collection.find_one({"email": user_email})
     
@@ -164,6 +191,7 @@ def your_complaint_status():
 def predict_bridge():
     prediction = None
     if request.method == 'POST':
+        model1, scaler, le_material, le_maintenance, le_environment, le_cracks = get_bridge_artifacts()
         age = int(request.form['age'])
         material = le_material.transform([request.form['material']])[0]
         span = float(request.form['span_length'])
@@ -183,6 +211,7 @@ def predict_bridge():
 @app.route('/upvote/<complaint_id>', methods=['POST'])
 @login_required
 def upvote_complaint(complaint_id):
+    _, complaints_collection, _ = get_collections()
     current_user = session['user']
     complaint = complaints_collection.find_one({'_id': ObjectId(complaint_id)})
 
@@ -247,6 +276,7 @@ def upvote_complaint(complaint_id):
 @app.route('/downvote/<complaint_id>', methods=['POST'])
 @login_required
 def downvote_complaint(complaint_id):
+    _, complaints_collection, _ = get_collections()
     current_user = session['user']
     complaint = complaints_collection.find_one({'_id': ObjectId(complaint_id)})
 
@@ -307,6 +337,7 @@ def downvote_complaint(complaint_id):
 @app.route('/submit_complaint', methods=['POST'])
 @login_required
 def submit_complaint():
+    _, complaints_collection, _ = get_collections()
     image = request.files.get('image')
     description = request.form.get('description')
     contact = request.form.get('contact')
@@ -337,11 +368,13 @@ def submit_complaint():
                 filepath = temp_img.name
 
             # Upload to Cloudinary
+            configure_cloudinary()
             upload_result = cloudinary.uploader.upload(filepath)
             image_url = upload_result['secure_url']
             print(f"Image uploaded to Cloudinary: {image_url}")
 
             # Model prediction
+            model = get_pothole_model()
             result = model.predict(filepath).json()
             predictions = result.get("predictions", [])
             if not predictions:
@@ -444,6 +477,7 @@ def submit_complaint():
 @app.route('/register', methods=['GET', 'POST'])
 def register():
     if request.method == 'POST':
+        users_collection, _, _ = get_collections()
         first_name = request.form['first_name']
         last_name = request.form['last_name']
         email = request.form['email']
@@ -469,6 +503,7 @@ def register():
 @app.route('/view_on_map')
 @login_required
 def view_on_map():
+    _, complaints_collection, _ = get_collections()
     # Get only complaints that are verified by ML
     verified_complaints = list(complaints_collection.find({"validated_by_model": 1}))
     
@@ -503,7 +538,8 @@ def view_on_map():
 def admin_resolved():
     if not session.get('is_admin', False):
         return redirect(url_for('login'))
-    
+
+    _, _, resolved_complaints_collection = get_collections()
     resolved = list(resolved_complaints_collection.find().sort("resolution_date", -1))
     
     return render_template('admin_resolved.html', resolved_complaints=resolved)
@@ -511,10 +547,13 @@ def admin_resolved():
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
+        users_collection, _, _ = get_collections()
         email = request.form['email']
         password = request.form['password']
 
-        if email == "admin@gmail.com" and password == "12345678":
+        admin_email = os.getenv("ADMIN_EMAIL", "")
+        admin_password = os.getenv("ADMIN_PASSWORD", "")
+        if admin_email and admin_password and email == admin_email and password == admin_password:
             session['user'] = email
             session['is_admin'] = True
             session['first_name'] = "Admin"
@@ -536,7 +575,8 @@ def login():
 def admin_dashboard():
     if not session.get('is_admin', False):
         return redirect(url_for('login'))
-    
+
+    users_collection, complaints_collection, resolved_complaints_collection = get_collections()
     total_users = users_collection.count_documents({})
     verified_requests = complaints_collection.count_documents({"validated_by_model": 1})
     approved_requests = complaints_collection.count_documents({"complaint_approved_by_admin": True})
@@ -555,7 +595,8 @@ def admin_dashboard():
 def update_complaint():
     if not session.get('is_admin', False):
         return jsonify({"success": False, "message": "Unauthorized"}), 401
-    
+
+    _, complaints_collection, resolved_complaints_collection = get_collections()
     complaint_id = request.form.get('complaint_id')
     action_type = request.form.get('action_type')
     
@@ -612,14 +653,13 @@ Please take necessary action.
 Thank you,
 Pothole Management System"""
 
-    result = agent_executor.invoke({ "template": template,
-    "skip_email": False})
+    result = get_agent_executor().invoke({"template": template, "skip_email": False})
     flash("AI Agent executed: " + result.get("status", "done"))
     return redirect(url_for('admin_dashboard'))
 
 def run_agent_2():
     print("[Agent 2] Checking for complaint replies...")
-    agent_executor.invoke({
+    get_agent_executor().invoke({
         "template": "",
         "skip_email": True  # prevent email sending
     })
