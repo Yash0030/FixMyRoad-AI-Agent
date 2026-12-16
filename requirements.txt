@@ -20,7 +20,6 @@ kiwisolver==1.4.8
 MarkupSafe==3.0.2
 matplotlib==3.10.1
 numpy==2.2.4
-opencv-python==4.11.0.86
 opencv-python-headless==4.10.0.84
 packaging==24.2
 pillow==11.2.1
@@ -44,5 +43,10 @@ Werkzeug==3.1.3
 xgboost==3.0.0
 gunicorn==21.2.0
 Flask-Cors==4.0.0
+APScheduler>=3.10.4
 cloudinary==1.44.0
 cloudpathlib==0.21.0
+langchain>=0.3.0
+langchain-google-genai>=2.0.0
+langgraph>=0.2.0
+yagmail>=0.15.293
