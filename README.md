@@ -40,34 +40,57 @@ FixMyRoad is an intelligent pothole detection and reporting system that uses mac
 ### Installation
 
 1. Clone the repository:
+   ```bash
+   git clone https://github.com/Yash0030/FixMyRoad-AI-Agent.git
+   cd FixMyRoad-AI-Agent
    ```
-   git clone https://github.com/Yash0030/fixmyroad.git
-   cd fixmyroad
-   ```
-   
 
 2. Install dependencies:
-   ```
+   ```bash
    pip install -r requirements.txt
    ```
 
 3. Set up environment variables:
+   ```bash
+   cp .env.example .env
    ```
-   # MongoDB connection string
-   export MONGODB_URI="your_mongodb_atlas_connection_string"
-   ```
-   ```
-   # Roboflow API key
-   export ROBOFLOW_API_KEY="your_roboflow_api_key"
-   ```
+   Fill in `MONGODB_URI`, `ROBOFLOW_API_KEY`, `CLOUDINARY_*`, `SENDER_EMAIL`, `APP_PASSWORD`, `TARGET_EMAIL`, `FLASK_SECRET_KEY`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD`.
 
 4. Run the application:
-   ```
+   ```bash
    python app.py
    ```
-   
 
 5. Access the application at http://localhost:5000
+
+### Running with Docker
+
+```bash
+docker build -t fixmyroad-ai-agent .
+docker run --env-file .env -p 5000:5000 fixmyroad-ai-agent
+```
+
+### Running Tests
+
+```bash
+pip install pytest
+pytest -v
+```
+
+## 🏗 Architecture
+
+```mermaid
+flowchart LR
+    Citizen[Citizen Browser] -->|Upload Image & GPS| Flask[Flask Web App]
+    Flask -->|Image Storage| Cloudinary[Cloudinary CDN]
+    Flask -->|Pothole Detection| Roboflow[Roboflow Vision API]
+    Flask -->|Lifespan Prediction| BridgeML[Scikit-Learn / XGBoost Bridge Model]
+    Flask -->|Store & Rank Priority| Mongo[(MongoDB Atlas)]
+    Admin[Admin Dashboard] -->|Trigger Workflow| LG[LangGraph Agent]
+    LG -->|Dispatch Complaint| SMTP[Gmail SMTP]
+    IMAP[Gmail IMAP] -->|Poll Authority Replies| LG
+    LG -->|Mark Resolved| Mongo
+```
 
 ## 📱 Usage
 
@@ -103,12 +126,16 @@ FixMyRoad is an intelligent pothole detection and reporting system that uses mac
 ## 📁 Project Structure
 
 ```
-fixmyroad/
-├── app.py                       # Main application file
-├── requirements.txt             # Dependencies
-├── models/                      # ML model files for bridge analysis
-├── static/                      # Static assets (CSS, JS, images)
-└── templates/                   # HTML templates
+FixMyRoad-AI-Agent/
+├── .github/workflows/ci.yml   # Automated pytest CI pipeline
+├── ai_agents_langgraph.py     # LangGraph email dispatch & reply-resolution agent
+├── app.py                     # Flask application & ML inference routes
+├── Dockerfile                 # Container image definition
+├── models/                    # Serialized ML model & encoders for bridge analysis
+├── requirements.txt           # Python dependencies
+├── static/                    # Static assets (CSS, JS, images)
+├── templates/                 # Jinja2 HTML templates
+└── tests/                     # Automated pytest unit & route tests
 ```
 
 ## 🤝 Contributing
@@ -133,5 +160,5 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 
 
 ## 📞 Contact
-Yash Kumar Saini - [GitHub](https://github.com/Yash0030) - syash6626@gmail.com
-Project Link: [https://github.com/Yash0030/fixmyroad](https://github.com/Yash0030/fixmyroad)
+Yash Kumar Saini - [GitHub](https://github.com/Yash0030) - syash6662@gmail.com
+Project Link: [https://github.com/Yash0030/FixMyRoad-AI-Agent](https://github.com/Yash0030/FixMyRoad-AI-Agent)
